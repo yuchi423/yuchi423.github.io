@@ -25,10 +25,12 @@ let frameObserver
 let resizeObserver
 const dark = matchMedia('(prefers-color-scheme: dark)').matches
 const vendor = '/__editor/vendor/vditor'
+const tabSpaces = '    '
 
 const editor = new window.Vditor(rich, {
   cdn: vendor,
   mode: 'ir',
+  tab: tabSpaces,
   toolbar: [],
   toolbarConfig: { hide: true },
   cache: { enable: false },
@@ -197,25 +199,46 @@ rich.addEventListener('keydown', event => {
   if (event.key === 'Tab' && event.defaultPrevented) markRichChanged()
 })
 
+function isTab(event) {
+  return event.key === 'Tab' && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey
+}
+
 rich.addEventListener('keydown', event => {
-  if (event.key !== 'Tab' || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+  if (!isTab(event)) return
   const selection = window.getSelection()
-  if (!selection?.rangeCount || !selection.isCollapsed) return
+  if (!selection?.rangeCount) return
   const range = selection.getRangeAt(0)
   const node = range.startContainer
   const anchor = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
-  const item = anchor?.closest('li')
-  if (!item || !rich.contains(item) || item.contains(anchor.closest('pre, table'))) return
-  if (event.shiftKey ? !item.parentElement.closest('li') : !item.previousElementSibling) return
+  if (!rich.contains(anchor) || anchor.closest('table, [data-type="code-block"]')) return
 
-  // Enter can leave the caret inside the new item's paragraph or after a zero-width space.
-  // Vditor's list shortcut expects it at the start of the li.
-  const prefix = range.cloneRange()
-  prefix.setStart(item, 0)
-  if (prefix.toString().replace(/\u200b/g, '').trim()) return
-  range.setStart(item, 0)
-  range.collapse(true)
+  const item = anchor.closest('li')
+  const canChangeLevel = item && (event.shiftKey ? item.parentElement.closest('li') : item.previousElementSibling)
+  if (canChangeLevel) {
+    if (!range.collapsed) return
+    const prefix = range.cloneRange()
+    prefix.setStart(item, 0)
+    if (!prefix.toString().replace(/\u200b/g, '').trim()) {
+      // Vditor's list shortcut expects the caret at the start of the li.
+      range.setStart(item, 0)
+      range.collapse(true)
+      return
+    }
+  }
+
+  if (event.shiftKey) return
+  event.preventDefault()
+  event.stopPropagation()
+  // The word joiner keeps Markdown from trimming the visible spaces at the start of a line.
+  document.execCommand('insertText', false, '\u2060\u2002\u2002')
 }, { capture: true })
+
+markdown.addEventListener('keydown', event => {
+  if (!isTab(event) || event.shiftKey) return
+  event.preventDefault()
+  markdown.setRangeText(tabSpaces, markdown.selectionStart, markdown.selectionEnd, 'end')
+  dirty = true
+})
 
 function rememberRichRange() {
   const selection = window.getSelection()

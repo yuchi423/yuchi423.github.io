@@ -323,7 +323,7 @@ dialog label { display: grid; gap: 6px; margin-bottom: 12px; }
 }
 
 #rich-editor .vditor-reset pre > code {
-  background: #e9f6ff;
+  background: #f2f9ff;
 }
 
 @media (prefers-color-scheme: dark) {
