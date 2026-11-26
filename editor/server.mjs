@@ -10,7 +10,6 @@ const repo = join(editorDir, '..')
 const publisher = createPublisher(repo)
 const docs = join(repo, 'docs')
 const drafts = join(repo, 'drafts', 'editor')
-const preview = join(repo, 'drafts', '.editor-preview')
 const sections = ['essay', 'tech']
 const vendorPrefix = '/__editor/vendor/vditor/dist/'
 const vendorDist = dirname(createRequire(import.meta.url).resolve('vditor'))
@@ -88,7 +87,7 @@ async function write(path, content) {
   await writeFile(path, content)
 }
 
-async function storeAsset(id, filename, kind, bytes) {
+async function storeAsset(preview, id, filename, kind, bytes) {
   const extension = extname(filename).toLowerCase().replace(/[^\w.]/g, '')
   const stem = safeName(basename(filename, extname(filename))) || 'file'
   const name = randomUUID().slice(0, 8) + '-' + stem + extension
@@ -97,12 +96,12 @@ async function storeAsset(id, filename, kind, bytes) {
   return '/' + kind + '/' + name
 }
 
-async function extractEmbeddedImages(post) {
+async function extractEmbeddedImages(preview, post) {
   const images = /!\[[^\]\n]*\]\(<?(data:image\/([\w.+-]+);base64,([a-z\d+/=]+))>?(?:\s+"[^"\n]*")?\)/gi
   for (const [reference, source, subtype, content] of post.body.matchAll(images)) {
     if (!post.body.includes(reference)) continue
     const extension = { jpeg: 'jpg', 'svg+xml': 'svg' }[subtype.toLowerCase()] || subtype
-    const url = await storeAsset(post.id, '图片.' + extension, 'images', Buffer.from(content, 'base64'))
+    const url = await storeAsset(preview, post.id, '图片.' + extension, 'images', Buffer.from(content, 'base64'))
     post.body = post.body.replaceAll(reference, (match, offset, body) => {
       const before = body.slice(body.lastIndexOf('\n', offset - 1) + 1, offset).trim()
       const after = body.slice(offset + match.length).split('\n', 1)[0].trim()
@@ -191,7 +190,7 @@ async function listPosts() {
   return { posts, drafts: saved }
 }
 
-function editorMiddleware(getMarkdown) {
+function editorMiddleware(preview, getMarkdown) {
   async function readPost(path) {
     const file = postPath(path)
     const env = { path: file, relativePath: path }
@@ -261,20 +260,20 @@ function editorMiddleware(getMarkdown) {
         if (action === 'list') return send(response, await listPosts())
         if (action === 'draft') {
           const folder = draftFolder(searchParams.get('id'))
-          const post = await extractEmbeddedImages(await readDraft(join(folder, 'draft.json')))
+          const post = await extractEmbeddedImages(preview, await readDraft(join(folder, 'draft.json')))
           await restoreAssets(post, join(preview, 'public'))
           return send(response, post)
         }
         if (action === 'post') {
           const path = searchParams.get('path')
-          return send(response, await extractEmbeddedImages(await readPost(path)))
+          return send(response, await extractEmbeddedImages(preview, await readPost(path)))
         }
       }
       if (request.method === 'POST') {
         const data = await jsonBody(request)
         if (action === 'asset') {
           const kind = data.kind === 'images' ? 'images' : 'attachments'
-          const url = await storeAsset(data.id, data.name, kind, Buffer.from(data.content, 'base64'))
+          const url = await storeAsset(preview, data.id, data.name, kind, Buffer.from(data.content, 'base64'))
           return send(response, { url })
         }
         if (action === 'push-review' || action === 'push-update') {
@@ -287,7 +286,7 @@ function editorMiddleware(getMarkdown) {
             : await publisher.push(data.path, data.token)
           return send(response, result)
         }
-        const post = await extractEmbeddedImages(data.post)
+        const post = await extractEmbeddedImages(preview, data.post)
         const folder = draftFolder(post.id)
         check(sections.includes(post.section), '请选择文章栏目')
         if (action === 'preview') {
@@ -326,7 +325,7 @@ function editorMiddleware(getMarkdown) {
   }
 }
 
-export function editorConfig(blog) {
+export function editorConfig(blog, preview) {
   let markdown
   return {
     ...blog,
@@ -354,7 +353,7 @@ export function editorConfig(blog) {
           }
         },
         configureServer(server) {
-          server.middlewares.use(editorMiddleware(() => markdown))
+          server.middlewares.use(editorMiddleware(preview, () => markdown))
         }
       }]
     }

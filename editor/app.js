@@ -438,6 +438,34 @@ rich.addEventListener('keydown', event => {
   if (event.key === 'Tab' && event.defaultPrevented) markRichChanged()
 })
 
+rich.addEventListener('keydown', event => {
+  if (event.key !== 'Backspace' || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+  const selection = window.getSelection()
+  if (!selection?.rangeCount || !selection.isCollapsed) return
+  const range = selection.getRangeAt(0)
+  const { startContainer, startOffset } = range
+  if (startContainer.nodeName === 'LI' && startOffset === 0 &&
+      startContainer.previousElementSibling && !startContainer.textContent) {
+    // Use native Backspace to merge with the previous item instead of exiting the list.
+    event.stopPropagation()
+    return
+  }
+  const text = startContainer.nodeType === Node.TEXT_NODE
+    ? (startOffset ? startContainer : startContainer.previousSibling)
+    : startContainer.childNodes[startOffset - 1]
+  if (text?.nodeType !== Node.TEXT_NODE) return
+  const end = text === startContainer ? startOffset : text.length
+  // A list item containing only whitespace would otherwise be treated as empty.
+  const space = text.data.slice(0, end).match(/\u2060?[ \t\u00a0\u2002]$/)
+  if (!space) return
+
+  event.preventDefault()
+  event.stopPropagation()
+  range.setStart(text, end - space[0].length)
+  range.setEnd(text, end)
+  document.execCommand('delete')
+}, { capture: true })
+
 function isTab(event) {
   return event.key === 'Tab' && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey
 }
