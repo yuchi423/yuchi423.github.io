@@ -2,7 +2,6 @@ import { setupFigures } from './figures.js'
 
 const element = id => document.getElementById(id)
 const frame = element('preview')
-const compose = element('compose')
 const title = element('title')
 const section = element('section')
 const date = element('date')
@@ -15,6 +14,18 @@ const sourceButton = element('source')
 
 let post
 let dirty = false
+let revision = 0
+let draftTimers = []
+let checkpoint
+let savingDraft = Promise.resolve()
+let switching = false
+let restoringDraft = false
+const diskDrafts = new Map()
+const browserDrafts = new Map()
+const backupPrefix = 'yuchi-blog:draft:'
+const draftStatus = element('draft-status')
+const draftList = element('draft-list')
+const savedTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 let richChanged = false
 let sourceMode = false
 let previewMode = false
@@ -43,19 +54,23 @@ const editor = new window.Vditor(rich, {
   minHeight: 450,
   placeholder: '请输入正文',
   input: markRichChanged,
-  after: newPost
+  after() {
+    loadPost(blankPost())
+    initializeDrafts()
+  }
 })
 
-const figures = setupFigures(rich, () => post, () => { dirty = true })
+const figures = setupFigures(rich, () => post, markDirty)
 
 function showStatus(message, error = false) {
   status.textContent = message
   status.classList.toggle('error', error)
 }
 
-async function api(action, data) {
+async function api(action, data, signal) {
   const response = await fetch('/__editor/api/' + action, data === undefined ? {} : {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data)
   })
@@ -84,10 +99,206 @@ function readForm() {
   return { ...post, title: title.value, section: section.value, date: date.value, body: readBody() }
 }
 
+function markDirty() {
+  if (!post) return
+  dirty = true
+  revision++
+  clearTimeout(draftTimers[0])
+  draftTimers[0] = setTimeout(saveDraft, 1000)
+  draftTimers[1] ??= setTimeout(saveDraft, 5000)
+}
+
+function clearDraftTimers() {
+  draftTimers.forEach(clearTimeout)
+  draftTimers = []
+}
+
+function setDraftStatus(message, error = false) {
+  draftStatus.textContent = message
+  draftStatus.classList.toggle('error', error)
+}
+
+function draftEntries() {
+  const entries = new Map(diskDrafts)
+  for (const backup of browserDrafts.values()) {
+    if (backup.savedAt > (entries.get(backup.id)?.savedAt ?? 0)) {
+      entries.set(backup.id, {
+        ...backup,
+        excerpt: backup.body.split('\n').find(line => line.trim())?.slice(0, 100),
+        recovery: true
+      })
+    }
+  }
+  return [...entries.values()].sort((a, b) => b.savedAt - a.savedAt)
+}
+
+function renderDrafts() {
+  const entries = draftEntries()
+  const focused = document.activeElement?.dataset.draftId
+  draftList.replaceChildren()
+  element('draft-empty').hidden = entries.length > 0
+  for (const draft of entries) {
+    const item = document.createElement('li')
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.dataset.draftId = draft.id
+    button.setAttribute('aria-current', String(post?.id === draft.id))
+    const name = document.createElement('strong')
+    name.textContent = draft.title.trim() || '未命名草稿'
+    const excerpt = document.createElement('span')
+    excerpt.className = 'draft-excerpt'
+    excerpt.textContent = draft.excerpt || ''
+    const time = document.createElement('span')
+    time.textContent = (draft.recovery ? '可恢复 · ' : '') + savedTime.format(draft.savedAt)
+    button.append(name, excerpt, time)
+    item.append(button)
+    draftList.append(item)
+    if (focused === draft.id) button.focus()
+  }
+}
+
+async function refreshDrafts() {
+  const { posts, drafts } = await api('list')
+  for (const draft of drafts) {
+    if (draft.savedAt >= (diskDrafts.get(draft.id)?.savedAt ?? 0)) diskDrafts.set(draft.id, draft)
+  }
+  renderDrafts()
+  return posts
+}
+
+function backupDraft(force = false) {
+  if (!post || (!dirty && !force)) return
+  if (checkpoint?.revision === revision && checkpoint.post.id === post.id) return checkpoint
+  const snapshot = structuredClone(readForm())
+  if (!force && !restoringDraft && !diskDrafts.has(post.id) && !browserDrafts.has(post.id) &&
+      !snapshot.title.trim() && !snapshot.body.trim() && !snapshot.cover) return
+  snapshot.savedAt = Math.max(Date.now(), (checkpoint?.post.savedAt ?? 0) + 1, (post.savedAt ?? 0) + 1)
+  checkpoint = { post: snapshot, revision, restore: restoringDraft, backedUp: false }
+  try {
+    localStorage.setItem(backupPrefix + snapshot.id, JSON.stringify(snapshot))
+    checkpoint.backedUp = true
+    browserDrafts.set(snapshot.id, snapshot)
+  } catch {
+    // The local server can still save when browser storage is unavailable.
+  }
+  return checkpoint
+}
+
+function saveDraft(force = false) {
+  clearDraftTimers()
+  const pending = backupDraft(force)
+  if (!pending) return Promise.resolve(true)
+  if (pending.task) return pending.task
+  const snapshot = pending.post
+  const id = snapshot.id
+  pending.task = savingDraft.then(async () => {
+    try {
+      await api('draft', { post: snapshot, restore: pending.restore }, AbortSignal.timeout(4000))
+      const excerpt = snapshot.body.split('\n').find(line => line.trim())?.slice(0, 100)
+      diskDrafts.set(id, { id, title: snapshot.title, excerpt, path: snapshot.path, savedAt: snapshot.savedAt })
+      try {
+        const key = backupPrefix + id
+        if (JSON.parse(localStorage.getItem(key))?.savedAt === snapshot.savedAt) localStorage.removeItem(key)
+      } catch {
+        // A copy that cannot be removed has the same timestamp as the disk draft.
+      }
+      if (browserDrafts.get(id)?.savedAt === snapshot.savedAt) browserDrafts.delete(id)
+      if (post?.id === id && revision === pending.revision) {
+        dirty = false
+        post.savedAt = snapshot.savedAt
+        restoringDraft = false
+        setDraftStatus('已保存到本地 · ' + savedTime.format(snapshot.savedAt))
+      }
+      renderDrafts()
+      return true
+    } catch {
+      pending.task = undefined
+      if (post?.id === id && revision === pending.revision) {
+        dirty = true
+        setDraftStatus(pending.backedUp ? '本地保存失败，已暂存到浏览器' : '尚未保存', true)
+        draftTimers[1] ??= setTimeout(saveDraft, 5000)
+      }
+      renderDrafts()
+      return pending.backedUp
+    }
+  })
+  savingDraft = pending.task
+  return pending.task
+}
+
+async function switchPost(load) {
+  if (switching) return
+  switching = true
+  try {
+    if (!await saveDraft()) return
+    const next = await load()
+    // Check again in case the current article was edited while the next one was loading.
+    if (next && await saveDraft()) loadPost(next)
+  } finally {
+    switching = false
+  }
+}
+
+async function openDraft(id) {
+  const entry = draftEntries().find(draft => draft.id === id)
+  if (!entry?.recovery) return api('draft?id=' + encodeURIComponent(id))
+  if (!window.confirm('恢复这篇草稿在浏览器中暂存的较新内容？')) return
+  return { ...browserDrafts.get(id), recover: true }
+}
+
+function openBlogPost(path) {
+  const draft = draftEntries().find(entry => entry.path === path)
+  return draft ? openDraft(draft.id) : api('post?path=' + encodeURIComponent(path))
+}
+
+function initializeDrafts() {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(backupPrefix)) continue
+      try {
+        const backup = JSON.parse(localStorage.getItem(key))
+        if (backup?.id && Number.isFinite(backup.savedAt)) browserDrafts.set(backup.id, backup)
+      } catch {
+        // An unreadable backup should not hide the other drafts.
+      }
+    }
+  } catch {
+    // The editor also works without browser storage.
+  }
+  renderDrafts()
+  refreshDrafts().catch(() => setDraftStatus('暂时无法读取本地草稿箱', true))
+}
+
+function backupBeforeExit() {
+  const pending = backupDraft()
+  if (pending?.backedUp) return true
+  return !pending
+}
+
+window.addEventListener('beforeunload', event => {
+  if (backupBeforeExit()) return
+  event.preventDefault()
+  event.returnValue = ''
+})
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') void saveDraft()
+})
+
+draftList.addEventListener('click', async event => {
+  const id = event.target.closest('button')?.dataset.draftId
+  if (!id || id === post?.id) return
+  try {
+    await switchPost(() => openDraft(id))
+  } catch (error) {
+    showStatus(error.message, true)
+  }
+})
+
 function showComposer() {
   previewMode = false
   frame.hidden = true
-  compose.hidden = false
+  element('writing-view').hidden = false
   previewButton.textContent = '博客预览'
   sourceButton.disabled = false
 }
@@ -99,7 +310,7 @@ async function showPreview() {
     const { route } = await api('preview', { post: readForm() })
     if (post !== current) return
     previewMode = true
-    compose.hidden = true
+    element('writing-view').hidden = true
     frame.hidden = false
     frame.src = route
     previewButton.textContent = '返回写作'
@@ -122,6 +333,10 @@ function showCover() {
 }
 
 function loadPost(next) {
+  clearDraftTimers()
+  checkpoint = undefined
+  restoringDraft = Boolean(next.recover)
+  delete next.recover
   figures.clear()
   post = next
   title.value = next.title
@@ -137,15 +352,18 @@ function loadPost(next) {
   showCover()
   showComposer()
   showStatus(next.path || '在正文里直接输入，回车即可换行。')
+  setDraftStatus(next.savedAt ? '已保存到本地 · ' + savedTime.format(next.savedAt) : '')
+  renderDrafts()
+  if (restoringDraft) {
+    markDirty()
+    setDraftStatus('正在恢复浏览器暂存的草稿…')
+    void saveDraft()
+  }
 }
 
-function newPost() {
+function blankPost() {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
-  loadPost({ id: crypto.randomUUID(), title: '', section: 'essay', date: today, body: '', cover: '', fields: {} })
-}
-
-function canLeave() {
-  return !dirty || window.confirm('当前文章还有改动。切换文章？')
+  return { id: crypto.randomUUID(), title: '', section: 'essay', date: today, body: '', cover: '', fields: {} }
 }
 
 frame.addEventListener('load', () => {
@@ -171,9 +389,9 @@ frame.addEventListener('load', () => {
     if (!link) return
     event.preventDefault()
     const path = decodeURIComponent(link.pathname.slice(1)) + '.md'
-    if (link.getAttribute('aria-current') === 'page' || path === post.path || !canLeave()) return
+    if (link.getAttribute('aria-current') === 'page' || path === post.path) return
     try {
-      loadPost(await api('post?path=' + encodeURIComponent(path)))
+      await switchPost(() => openBlogPost(path))
     } catch (error) {
       showStatus(error.message, true)
     }
@@ -186,11 +404,11 @@ action('toggle-preview', () => {
 })
 
 for (const input of [title, section, date, markdown]) {
-  input.addEventListener('input', () => { dirty = true })
+  input.addEventListener('input', markDirty)
 }
 function markRichChanged() {
   richChanged = true
-  dirty = true
+  markDirty()
 }
 
 rich.addEventListener('input', markRichChanged)
@@ -237,7 +455,7 @@ markdown.addEventListener('keydown', event => {
   if (!isTab(event) || event.shiftKey) return
   event.preventDefault()
   markdown.setRangeText(tabSpaces, markdown.selectionStart, markdown.selectionEnd, 'end')
-  dirty = true
+  markDirty()
 })
 
 function rememberRichRange() {
@@ -302,7 +520,7 @@ function insert(text, range, imageBlock = false) {
     }
     richChanged = true
   }
-  dirty = true
+  markDirty()
 }
 
 function markdownLabel(text) {
@@ -341,12 +559,14 @@ async function insertAsset(picked, kind, range) {
       delete post.fields.coverPosition
       delete post.fields.coverRatio
       showCover()
-      dirty = true
+      markDirty()
+      void saveDraft()
       if (previewMode) await showPreview()
     } else {
       const image = kind === 'image'
       insert((image ? '!' : '') + '[' + markdownLabel(name) + '](' + url + ')', range, image)
     }
+    void saveDraft()
   } catch (error) {
     showStatus(error.message, true)
   }
@@ -383,7 +603,7 @@ action('remove-cover', async () => {
   delete post.fields.coverPosition
   delete post.fields.coverRatio
   showCover()
-  dirty = true
+  markDirty()
   if (previewMode) await showPreview()
 })
 
@@ -452,7 +672,7 @@ element('cover-form').addEventListener('submit', async event => {
   else post.fields.coverPosition = position
   coverDialog.close()
   showCover()
-  dirty = true
+  markDirty()
   if (previewMode) {
     try {
       await showPreview()
@@ -479,18 +699,15 @@ element('link-form').addEventListener('submit', event => {
   insert('[' + markdownLabel(label) + '](<' + url + '>)', linkRange)
 })
 
-action('new', () => {
-  if (canLeave()) newPost()
-})
+action('new', () => switchPost(blankPost))
 
 const openDialog = element('open-dialog')
 action('open', async () => {
-  if (!canLeave()) return
-  const { drafts, posts } = await api('list')
+  const posts = await refreshDrafts()
   const choice = element('open-choice')
   choice.replaceChildren()
   for (const [label, entries] of [
-    ['草稿', drafts.map(draft => [draft.title || '未命名草稿', 'draft?id=' + draft.id])],
+    ['草稿', draftEntries().map(draft => [draft.title || '未命名草稿', 'draft?id=' + draft.id])],
     ['博客文章', posts.map(path => [path, 'post?path=' + encodeURIComponent(path)])]
   ]) {
     const group = document.createElement('optgroup')
@@ -505,7 +722,10 @@ action('open', async () => {
 element('open-form').addEventListener('submit', async event => {
   event.preventDefault()
   try {
-    loadPost(await api(element('open-choice').value))
+    const choice = new URLSearchParams(element('open-choice').value.split('?')[1])
+    if (choice.get('id') !== post.id) {
+      await switchPost(() => choice.has('id') ? openDraft(choice.get('id')) : openBlogPost(choice.get('path')))
+    }
   } catch (error) {
     showStatus(error.message, true)
   }
@@ -517,9 +737,7 @@ for (const button of document.querySelectorAll('[data-close]')) {
 }
 
 action('save-draft', async () => {
-  await api('draft', { post: readForm() })
-  dirty = false
-  showStatus('草稿已保存，可从「打开」继续编辑。')
+  await saveDraft(true)
 })
 
 action('save', async () => {
@@ -532,10 +750,13 @@ action('save', async () => {
     date.focus()
     throw new Error('请填写发布日期')
   }
+  const current = post
   const { path } = await api('save', { post: readForm() })
+  if (post !== current) return
   post.path = path
   section.disabled = true
-  dirty = false
+  markDirty()
+  void saveDraft()
   element('push-update').disabled = false
   showStatus('已保存到 docs/' + path + '。点击「推送更新」查看改动。')
 })

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { cp, glob, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, glob, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -150,6 +150,23 @@ function send(response, data, status = 200) {
   response.end(JSON.stringify(data))
 }
 
+async function readDraft(path) {
+  const draft = JSON.parse(await readFile(path, 'utf8'))
+  draft.savedAt ??= (await stat(path)).mtimeMs
+  return draft
+}
+
+async function writeDraft(folder, post) {
+  await mkdir(folder, { recursive: true })
+  const temporary = join(folder, randomUUID() + '.tmp')
+  try {
+    await writeFile(temporary, JSON.stringify(post, null, 2), { flush: true })
+    await rename(temporary, join(folder, 'draft.json'))
+  } finally {
+    await rm(temporary, { force: true })
+  }
+}
+
 async function listPosts() {
   const posts = []
   for (const section of sections) {
@@ -165,8 +182,8 @@ async function listPosts() {
     if (!entry.isDirectory()) continue
     const path = join(drafts, entry.name, 'draft.json')
     try {
-      const { id, title, section } = JSON.parse(await readFile(path, 'utf8'))
-      saved.push({ id, title, section })
+      const { id, title, section, path: article, body, savedAt } = await readDraft(path)
+      saved.push({ id, title, section, path: article, excerpt: body.split('\n').find(line => line.trim())?.slice(0, 100), savedAt })
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
     }
@@ -244,7 +261,7 @@ function editorMiddleware(getMarkdown) {
         if (action === 'list') return send(response, await listPosts())
         if (action === 'draft') {
           const folder = draftFolder(searchParams.get('id'))
-          const post = await extractEmbeddedImages(JSON.parse(await readFile(join(folder, 'draft.json'), 'utf8')))
+          const post = await extractEmbeddedImages(await readDraft(join(folder, 'draft.json')))
           await restoreAssets(post, join(preview, 'public'))
           return send(response, post)
         }
@@ -280,8 +297,10 @@ function editorMiddleware(getMarkdown) {
           return send(response, { route: '/' + path.slice(0, -3) })
         }
         if (action === 'draft') {
-          await write(join(folder, 'draft.json'), JSON.stringify(post, null, 2))
-          return send(response, {})
+          if (data.restore) await restoreAssets(post, join(preview, 'public'))
+          post.savedAt = Number.isFinite(post.savedAt) ? post.savedAt : Date.now()
+          await writeDraft(folder, post)
+          return send(response, { savedAt: post.savedAt })
         }
         if (action === 'save') {
           check(post.title.trim(), '请先填写标题')
