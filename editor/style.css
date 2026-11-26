@@ -317,3 +317,17 @@ dialog label { display: grid; gap: 6px; margin-bottom: 12px; }
 .push-diff .removed { background: #e5575726; }
 .push-diff .added { background: #25a66129; }
 #push-status { margin-bottom: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#rich-editor .vditor-reset strong {
+  font-weight: 800;
+}
+
+#rich-editor .vditor-reset pre > code {
+  background: #e9f6ff;
+}
+
+@media (prefers-color-scheme: dark) {
+  #rich-editor .vditor-reset pre > code {
+    background: #192d3e;
+  }
+}

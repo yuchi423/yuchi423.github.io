@@ -34,7 +34,10 @@ const editor = new window.Vditor(rich, {
   cache: { enable: false },
   counter: { enable: false },
   theme: dark ? 'dark' : 'classic',
-  preview: { theme: { current: dark ? 'dark' : 'light', path: vendor + '/dist/css/content-theme' } },
+  preview: {
+    theme: { current: dark ? 'dark' : 'light', path: vendor + '/dist/css/content-theme' },
+    hljs: { style: dark ? 'github-dark' : 'github' }
+  },
   minHeight: 450,
   placeholder: '请输入正文',
   input: markRichChanged,
@@ -191,7 +194,28 @@ function markRichChanged() {
 rich.addEventListener('input', markRichChanged)
 rich.addEventListener('keydown', event => {
   if (event.key === 'Enter') markRichChanged()
+  if (event.key === 'Tab' && event.defaultPrevented) markRichChanged()
 })
+
+rich.addEventListener('keydown', event => {
+  if (event.key !== 'Tab' || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+  const selection = window.getSelection()
+  if (!selection?.rangeCount || !selection.isCollapsed) return
+  const range = selection.getRangeAt(0)
+  const node = range.startContainer
+  const anchor = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
+  const item = anchor?.closest('li')
+  if (!item || !rich.contains(item) || item.contains(anchor.closest('pre, table'))) return
+  if (event.shiftKey ? !item.parentElement.closest('li') : !item.previousElementSibling) return
+
+  // Enter can leave the caret inside the new item's paragraph or after a zero-width space.
+  // Vditor's list shortcut expects it at the start of the li.
+  const prefix = range.cloneRange()
+  prefix.setStart(item, 0)
+  if (prefix.toString().replace(/\u200b/g, '').trim()) return
+  range.setStart(item, 0)
+  range.collapse(true)
+}, { capture: true })
 
 function rememberRichRange() {
   const selection = window.getSelection()
