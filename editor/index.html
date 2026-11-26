@@ -41,11 +41,15 @@
   <main id="canvas" class="canvas">
     <div id="writing-view" class="writing-view">
       <aside class="draft-sidebar" aria-label="草稿箱">
-        <details open>
-          <summary>草稿箱</summary>
+        <button id="draft-toggle" class="draft-toggle" type="button" aria-controls="draft-panel"
+          aria-expanded="false" aria-label="展开草稿箱" title="展开草稿箱">
+          <span class="draft-arrow" aria-hidden="true"></span>
+        </button>
+        <div id="draft-panel" class="draft-panel" hidden>
+          <h2>草稿箱</h2>
           <p id="draft-empty">暂无草稿</p>
           <ul id="draft-list"></ul>
-        </details>
+        </div>
       </aside>
       <section id="compose" class="compose">
         <figure id="cover-block" class="article-cover" hidden>

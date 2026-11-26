@@ -25,6 +25,25 @@ const browserDrafts = new Map()
 const backupPrefix = 'yuchi-blog:draft:'
 const draftStatus = element('draft-status')
 const draftList = element('draft-list')
+const draftToggle = element('draft-toggle')
+const wideScreen = matchMedia('(min-width: 1010px)')
+const toolbar = document.querySelector('.toolbar')
+
+function setDraftPanel(open) {
+  const label = open ? '收起草稿箱' : '展开草稿箱'
+  draftToggle.setAttribute('aria-expanded', String(open))
+  draftToggle.setAttribute('aria-label', label)
+  draftToggle.title = label
+  element('draft-panel').hidden = !open
+}
+
+setDraftPanel(wideScreen.matches)
+wideScreen.addEventListener('change', event => setDraftPanel(event.matches))
+draftToggle.addEventListener('click', () => setDraftPanel(draftToggle.getAttribute('aria-expanded') === 'false'))
+
+new ResizeObserver(() => {
+  element('writing-view').style.setProperty('--toolbar-height', toolbar.offsetHeight + 'px')
+}).observe(toolbar)
 const savedTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 let richChanged = false
 let sourceMode = false
@@ -233,7 +252,9 @@ async function switchPost(load) {
     if (!await saveDraft()) return
     const next = await load()
     // Check again in case the current article was edited while the next one was loading.
-    if (next && await saveDraft()) loadPost(next)
+    if (!next || !await saveDraft()) return false
+    loadPost(next)
+    return true
   } finally {
     switching = false
   }
@@ -289,7 +310,7 @@ draftList.addEventListener('click', async event => {
   const id = event.target.closest('button')?.dataset.draftId
   if (!id || id === post?.id) return
   try {
-    await switchPost(() => openDraft(id))
+    if (await switchPost(() => openDraft(id)) && !wideScreen.matches) setDraftPanel(false)
   } catch (error) {
     showStatus(error.message, true)
   }
