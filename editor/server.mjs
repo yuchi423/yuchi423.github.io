@@ -48,6 +48,12 @@ function draftFolder(id) {
   return join(drafts, id)
 }
 
+function checkLocalRequest(request) {
+  const host = request.headers.host
+  check(/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) &&
+    (!request.headers.origin || request.headers.origin === 'http://' + host), '请在本地编辑器操作')
+}
+
 function draftAssetFolder(id) {
   return join(draftFolder(id), 'assets')
 }
@@ -153,6 +159,18 @@ async function readDraft(path) {
   const draft = JSON.parse(await readFile(path, 'utf8'))
   draft.savedAt ??= (await stat(path)).mtimeMs
   return draft
+}
+
+const draftOperations = new Map()
+
+async function updateDraft(folder, operation) {
+  const pending = (draftOperations.get(folder) ?? Promise.resolve()).catch(() => {}).then(operation)
+  draftOperations.set(folder, pending)
+  try {
+    return await pending
+  } finally {
+    if (draftOperations.get(folder) === pending) draftOperations.delete(folder)
+  }
 }
 
 async function writeDraft(folder, post) {
@@ -276,30 +294,38 @@ function editorMiddleware(preview, getMarkdown) {
           const url = await storeAsset(preview, data.id, data.name, kind, Buffer.from(data.content, 'base64'))
           return send(response, { url })
         }
+        if (action === 'delete-draft') {
+          checkLocalRequest(request)
+          const folder = draftFolder(data.id)
+          await updateDraft(folder, () => rm(folder, { recursive: true, force: true }))
+          return send(response, {})
+        }
         if (action === 'push-review' || action === 'push-update') {
-          const host = request.headers.host
-          check(/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) &&
-            (!request.headers.origin || request.headers.origin === 'http://' + host), '请在本地编辑器操作')
+          checkLocalRequest(request)
           postPath(data.path)
           const result = action === 'push-review'
             ? await publisher.review(data.path)
             : await publisher.push(data.path, data.token)
           return send(response, result)
         }
+        const folder = draftFolder(data.post.id)
+        check(sections.includes(data.post.section), '请选择文章栏目')
+        if (action === 'draft') {
+          const savedAt = await updateDraft(folder, async () => {
+            const post = await extractEmbeddedImages(preview, data.post)
+            if (data.restore) await restoreAssets(post, join(preview, 'public'))
+            post.savedAt = Number.isFinite(post.savedAt) ? post.savedAt : Date.now()
+            await writeDraft(folder, post)
+            return post.savedAt
+          })
+          return send(response, { savedAt })
+        }
         const post = await extractEmbeddedImages(preview, data.post)
-        const folder = draftFolder(post.id)
-        check(sections.includes(post.section), '请选择文章栏目')
         if (action === 'preview') {
           await restoreAssets(post, join(preview, 'public'))
           const path = post.section + '/__editor-preview.md'
           await write(join(preview, path), serialize(post))
           return send(response, { route: '/' + path.slice(0, -3) })
-        }
-        if (action === 'draft') {
-          if (data.restore) await restoreAssets(post, join(preview, 'public'))
-          post.savedAt = Number.isFinite(post.savedAt) ? post.savedAt : Date.now()
-          await writeDraft(folder, post)
-          return send(response, { savedAt: post.savedAt })
         }
         if (action === 'save') {
           check(post.title.trim(), '请先填写标题')

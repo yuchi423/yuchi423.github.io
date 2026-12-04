@@ -22,9 +22,12 @@ let switching = false
 let restoringDraft = false
 const diskDrafts = new Map()
 const browserDrafts = new Map()
+const discardedDrafts = new Set()
 const backupPrefix = 'yuchi-blog:draft:'
 const draftStatus = element('draft-status')
 const draftList = element('draft-list')
+const draftMenu = element('draft-menu')
+let draftMenuId
 const draftToggle = element('draft-toggle')
 const wideScreen = matchMedia('(min-width: 1010px)')
 const toolbar = document.querySelector('.toolbar')
@@ -179,14 +182,14 @@ function renderDrafts() {
 async function refreshDrafts() {
   const { posts, drafts } = await api('list')
   for (const draft of drafts) {
-    if (draft.savedAt >= (diskDrafts.get(draft.id)?.savedAt ?? 0)) diskDrafts.set(draft.id, draft)
+    if (!discardedDrafts.has(draft.id) && draft.savedAt >= (diskDrafts.get(draft.id)?.savedAt ?? 0)) diskDrafts.set(draft.id, draft)
   }
   renderDrafts()
   return posts
 }
 
 function backupDraft(force = false) {
-  if (!post || (!dirty && !force)) return
+  if (!post || discardedDrafts.has(post.id) || (!dirty && !force)) return
   if (checkpoint?.revision === revision && checkpoint.post.id === post.id) return checkpoint
   const snapshot = structuredClone(readForm())
   if (!force && !restoringDraft && !diskDrafts.has(post.id) && !browserDrafts.has(post.id) &&
@@ -308,11 +311,59 @@ document.addEventListener('visibilitychange', () => {
 
 draftList.addEventListener('click', async event => {
   const id = event.target.closest('button')?.dataset.draftId
-  if (!id || id === post?.id) return
+  if (!id || id === post?.id || discardedDrafts.has(id)) return
   try {
     if (await switchPost(() => openDraft(id)) && !wideScreen.matches) setDraftPanel(false)
   } catch (error) {
     showStatus(error.message, true)
+  }
+})
+
+draftList.addEventListener('contextmenu', event => {
+  const item = event.target.closest('button[data-draft-id]')
+  if (!item || discardedDrafts.has(item.dataset.draftId)) return
+  event.preventDefault()
+  draftMenuId = item.dataset.draftId
+  draftMenu.hidden = false
+  const bounds = item.getBoundingClientRect()
+  draftMenu.style.left = Math.max(0, Math.min(event.clientX || bounds.left, innerWidth - draftMenu.offsetWidth)) + 'px'
+  draftMenu.style.top = Math.max(0, Math.min(event.clientY || bounds.bottom, innerHeight - draftMenu.offsetHeight)) + 'px'
+  element('delete-draft').focus()
+})
+
+document.addEventListener('pointerdown', event => {
+  if (!draftMenu.contains(event.target)) draftMenu.hidden = true
+})
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || draftMenu.hidden) return
+  draftMenu.hidden = true
+  draftList.querySelector(`[data-draft-id="${CSS.escape(draftMenuId)}"]`)?.focus()
+})
+
+action('delete-draft', async () => {
+  const id = draftMenuId
+  draftMenu.hidden = true
+  const draft = draftEntries().find(entry => entry.id === id)
+  if (!draft || discardedDrafts.has(id) || !window.confirm('删除草稿「' + (draft.title.trim() || '未命名草稿') + '」？')) return
+
+  discardedDrafts.add(id)
+  try {
+    await savingDraft
+    await api('delete-draft', { id })
+    diskDrafts.delete(id)
+    browserDrafts.delete(id)
+    try {
+      localStorage.removeItem(backupPrefix + id)
+    } catch {
+      // Browser storage can be unavailable.
+    }
+    if (post?.id === id) loadPost(blankPost())
+    renderDrafts()
+    showStatus('草稿已删除。')
+  } catch (error) {
+    discardedDrafts.delete(id)
+    if (dirty && post?.id === id) markDirty()
+    throw error
   }
 })
 
@@ -325,6 +376,7 @@ function showComposer() {
 }
 
 async function showPreview() {
+  draftMenu.hidden = true
   const current = post
   previewButton.disabled = true
   try {

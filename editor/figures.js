@@ -1,6 +1,13 @@
 export function setupFigures(rich, getPost, markDirty) {
   const controls = document.getElementById('figure-controls')
   const stage = controls.parentElement
+  const caret = document.createElement('span')
+  caret.className = 'figure-caret'
+  caret.setAttribute('aria-hidden', 'true')
+  caret.hidden = true
+  stage.append(caret)
+  const graphemes = new Intl.Segmenter()
+  let parkedImage
   const caption = document.getElementById('figure-caption')
   const align = document.getElementById('figure-align')
   const center = document.getElementById('figure-center')
@@ -24,7 +31,22 @@ export function setupFigures(rich, getPost, markDirty) {
     return nodes[0].querySelector(':scope > img')
   }
 
+  function clearCaret() {
+    parkedImage = undefined
+    caret.hidden = true
+  }
+
+  function positionCaret() {
+    if (!parkedImage?.isConnected) return clearCaret()
+    const bounds = parkedImage.getBoundingClientRect()
+    const origin = stage.getBoundingClientRect()
+    caret.style.left = bounds.right - origin.left + 'px'
+    caret.style.top = bounds.bottom - origin.top + 'px'
+    caret.hidden = false
+  }
+
   function sync() {
+    positionCaret()
     let current
     for (const paragraph of rich.querySelectorAll('.vditor-ir p:has([data-type="img"] > img), .vditor-ir p.article-figure')) {
       const image = imageOf(paragraph)
@@ -83,6 +105,7 @@ export function setupFigures(rich, getPost, markDirty) {
   }
 
   function clear() {
+    clearCaret()
     selected = undefined
     activeFigure = undefined
     controls.hidden = true
@@ -155,6 +178,57 @@ export function setupFigures(rich, getPost, markDirty) {
   document.addEventListener('pointerdown', event => {
     if (!controls.contains(event.target) && !event.target.closest('.article-figure')) clear()
   })
+
+  rich.addEventListener('input', clearCaret)
+  rich.addEventListener('focusout', clearCaret)
+  rich.addEventListener('keydown', event => {
+    const isBackspace = event.key === 'Backspace' && !event.isComposing &&
+      !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+    if (!isBackspace) {
+      clearCaret()
+      return
+    }
+
+    const selection = window.getSelection()
+    if (!selection?.rangeCount || !selection.isCollapsed) return
+    const range = selection.getRangeAt(0)
+    const node = range.startContainer
+    const paragraph = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('p')
+    if (!paragraph || !rich.contains(paragraph)) return
+
+    const previous = paragraph.previousElementSibling
+    const image = previous?.matches('p') && imageOf(previous)
+    if (!image) return
+
+    const prefix = range.cloneRange()
+    prefix.selectNodeContents(paragraph)
+    prefix.setEnd(range.startContainer, range.startOffset)
+    const beforeCaret = prefix.toString().replace(/\u200b/g, '')
+    if (beforeCaret) {
+      const text = paragraph.textContent.replace(/\u200b/g, '')
+      if (text !== beforeCaret || [...graphemes.segment(text)].length !== 1 ||
+          paragraph.querySelector('img, [contenteditable="false"]')) return
+    }
+
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (parkedImage === image) {
+      clearCaret()
+      const preceding = previous.previousElementSibling
+      previous.remove()
+      if (preceding) selection.collapse(preceding, preceding.childNodes.length)
+      else selection.collapse(paragraph, 0)
+      paragraph.closest('[contenteditable="true"]').dispatchEvent(new InputEvent('input', {
+        bubbles: true,
+        inputType: 'deleteContentBackward'
+      }))
+      return
+    }
+
+    if (beforeCaret) document.execCommand('delete')
+    parkedImage = image
+    positionCaret()
+  }, { capture: true })
 
   caption.addEventListener('input', () => update({ caption: caption.value }))
   align.addEventListener('change', () => {
