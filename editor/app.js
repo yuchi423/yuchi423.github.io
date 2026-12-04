@@ -1,9 +1,14 @@
 import { setupFigures } from './figures.js'
+import { articleTerms, defaultCategories, tagName, tagNames, termKey, termName } from './taxonomy.mjs'
+import { mountNotes } from './notes.js'
 
 const element = id => document.getElementById(id)
 const frame = element('preview')
 const title = element('title')
-const section = element('section')
+const categoryInput = element('category')
+const tagInput = element('tag-input')
+const tagList = element('tags')
+let tags = []
 const date = element('date')
 const rich = element('rich-editor')
 const markdown = element('markdown')
@@ -13,6 +18,7 @@ const previewButton = element('toggle-preview')
 const sourceButton = element('source')
 
 let post
+let noteEditor
 let dirty = false
 let revision = 0
 let draftTimers = []
@@ -22,9 +28,12 @@ let switching = false
 let restoringDraft = false
 const diskDrafts = new Map()
 const browserDrafts = new Map()
+const discardedDrafts = new Set()
 const backupPrefix = 'yuchi-blog:draft:'
 const draftStatus = element('draft-status')
 const draftList = element('draft-list')
+const draftMenu = element('draft-menu')
+let draftMenuId
 const draftToggle = element('draft-toggle')
 const wideScreen = matchMedia('(min-width: 1010px)')
 const toolbar = document.querySelector('.toolbar')
@@ -35,6 +44,7 @@ function setDraftPanel(open) {
   draftToggle.setAttribute('aria-label', label)
   draftToggle.title = label
   element('draft-panel').hidden = !open
+  noteEditor?.layout()
 }
 
 setDraftPanel(wideScreen.matches)
@@ -74,6 +84,15 @@ const editor = new window.Vditor(rich, {
   placeholder: '请输入正文',
   input: markRichChanged,
   after() {
+    noteEditor = mountNotes({
+      stage: element('compose'),
+      body: () => rich,
+      onChange(notes) {
+        if (notes.length) post.fields.stickyNotes = notes
+        else delete post.fields.stickyNotes
+        markDirty()
+      }
+    })
     loadPost(blankPost())
     initializeDrafts()
   }
@@ -115,7 +134,14 @@ function readBody() {
 }
 
 function readForm() {
-  return { ...post, title: title.value, section: section.value, date: date.value, body: readBody() }
+  const category = termName(categoryInput.value) || defaultCategories[post.section]
+  const section = post.path ? post.section : category === defaultCategories.tech ? 'tech' : 'essay'
+  const fields = { ...post.fields }
+  if (category === defaultCategories[section]) delete fields.category
+  else fields.category = category
+  if (tags.length) fields.tags = tags
+  else delete fields.tags
+  return { ...post, fields, title: title.value, section, date: date.value, body: readBody() }
 }
 
 function markDirty() {
@@ -177,20 +203,23 @@ function renderDrafts() {
 }
 
 async function refreshDrafts() {
-  const { posts, drafts } = await api('list')
+  const { posts, drafts, taxonomy } = await api('list')
+  showTermSuggestions('category-suggestions', [...Object.values(defaultCategories), ...taxonomy.categories.map(term => term.name)])
+  showTermSuggestions('tag-suggestions', taxonomy.tags.map(term => term.name))
   for (const draft of drafts) {
-    if (draft.savedAt >= (diskDrafts.get(draft.id)?.savedAt ?? 0)) diskDrafts.set(draft.id, draft)
+    if (!discardedDrafts.has(draft.id) && draft.savedAt >= (diskDrafts.get(draft.id)?.savedAt ?? 0)) diskDrafts.set(draft.id, draft)
   }
   renderDrafts()
   return posts
 }
 
 function backupDraft(force = false) {
-  if (!post || (!dirty && !force)) return
+  if (!post || discardedDrafts.has(post.id) || (!dirty && !force)) return
   if (checkpoint?.revision === revision && checkpoint.post.id === post.id) return checkpoint
   const snapshot = structuredClone(readForm())
   if (!force && !restoringDraft && !diskDrafts.has(post.id) && !browserDrafts.has(post.id) &&
-      !snapshot.title.trim() && !snapshot.body.trim() && !snapshot.cover) return
+      !snapshot.title.trim() && !snapshot.body.trim() && !snapshot.cover &&
+      !snapshot.fields.stickyNotes?.length && !snapshot.fields.tags?.length && !snapshot.fields.category) return
   snapshot.savedAt = Math.max(Date.now(), (checkpoint?.post.savedAt ?? 0) + 1, (post.savedAt ?? 0) + 1)
   checkpoint = { post: snapshot, revision, restore: restoringDraft, backedUp: false }
   try {
@@ -308,11 +337,59 @@ document.addEventListener('visibilitychange', () => {
 
 draftList.addEventListener('click', async event => {
   const id = event.target.closest('button')?.dataset.draftId
-  if (!id || id === post?.id) return
+  if (!id || id === post?.id || discardedDrafts.has(id)) return
   try {
     if (await switchPost(() => openDraft(id)) && !wideScreen.matches) setDraftPanel(false)
   } catch (error) {
     showStatus(error.message, true)
+  }
+})
+
+draftList.addEventListener('contextmenu', event => {
+  const item = event.target.closest('button[data-draft-id]')
+  if (!item || discardedDrafts.has(item.dataset.draftId)) return
+  event.preventDefault()
+  draftMenuId = item.dataset.draftId
+  draftMenu.hidden = false
+  const bounds = item.getBoundingClientRect()
+  draftMenu.style.left = Math.max(0, Math.min(event.clientX || bounds.left, innerWidth - draftMenu.offsetWidth)) + 'px'
+  draftMenu.style.top = Math.max(0, Math.min(event.clientY || bounds.bottom, innerHeight - draftMenu.offsetHeight)) + 'px'
+  element('delete-draft').focus()
+})
+
+document.addEventListener('pointerdown', event => {
+  if (!draftMenu.contains(event.target)) draftMenu.hidden = true
+})
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || draftMenu.hidden) return
+  draftMenu.hidden = true
+  draftList.querySelector(`[data-draft-id="${CSS.escape(draftMenuId)}"]`)?.focus()
+})
+
+action('delete-draft', async () => {
+  const id = draftMenuId
+  draftMenu.hidden = true
+  const draft = draftEntries().find(entry => entry.id === id)
+  if (!draft || discardedDrafts.has(id) || !window.confirm('删除草稿「' + (draft.title.trim() || '未命名草稿') + '」？')) return
+
+  discardedDrafts.add(id)
+  try {
+    await savingDraft
+    await api('delete-draft', { id })
+    diskDrafts.delete(id)
+    browserDrafts.delete(id)
+    try {
+      localStorage.removeItem(backupPrefix + id)
+    } catch {
+      // Browser storage can be unavailable.
+    }
+    if (post?.id === id) loadPost(blankPost())
+    renderDrafts()
+    showStatus('草稿已删除。')
+  } catch (error) {
+    discardedDrafts.delete(id)
+    if (dirty && post?.id === id) markDirty()
+    throw error
   }
 })
 
@@ -322,12 +399,16 @@ function showComposer() {
   element('writing-view').hidden = false
   previewButton.textContent = '博客预览'
   sourceButton.disabled = false
+  element('add-note').disabled = sourceMode
+  noteEditor?.layout()
 }
 
 async function showPreview() {
+  draftMenu.hidden = true
   const current = post
   previewButton.disabled = true
   try {
+    noteEditor?.prepare()
     const { route } = await api('preview', { post: readForm() })
     if (post !== current) return
     previewMode = true
@@ -336,6 +417,7 @@ async function showPreview() {
     frame.src = route
     previewButton.textContent = '返回写作'
     sourceButton.disabled = true
+    element('add-note').disabled = true
   } finally {
     previewButton.disabled = false
   }
@@ -360,9 +442,13 @@ function loadPost(next) {
   delete next.recover
   figures.clear()
   post = next
+  noteEditor?.setNotes(next.fields.stickyNotes)
   title.value = next.title
-  section.value = next.section
-  section.disabled = Boolean(next.path)
+  const terms = articleTerms(next.fields, next.section)
+  categoryInput.value = terms.category
+  tags = terms.tags
+  tagInput.value = ''
+  renderTags()
   element('push-update').disabled = !next.path
   date.value = next.date
   markdown.value = next.body
@@ -424,7 +510,57 @@ action('toggle-preview', () => {
   else return showPreview()
 })
 
-for (const input of [title, section, date, markdown]) {
+function showTermSuggestions(id, names) {
+  const options = new Map()
+  for (const name of names) {
+    const option = document.createElement('option')
+    option.value = name
+    options.set(termKey(name), option)
+  }
+  element(id).replaceChildren(...options.values())
+}
+
+function renderTags() {
+  tagList.replaceChildren(...tags.map(name => {
+    const item = document.createElement('li')
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.textContent = '×'
+    remove.setAttribute('aria-label', '移除标签 ' + name)
+    remove.addEventListener('click', () => {
+      tags = tags.filter(tag => tag !== name)
+      renderTags()
+      tagInput.focus()
+      markDirty()
+    })
+    item.append('#' + name, remove)
+    return item
+  }))
+}
+
+function addTag() {
+  const name = tagName(tagInput.value)
+  if (!name) return
+  tagInput.value = ''
+  const next = tagNames([...tags, name])
+  if (next.length === tags.length) return
+  tags = next
+  renderTags()
+  markDirty()
+}
+
+element('add-tag').addEventListener('click', () => {
+  addTag()
+  tagInput.focus()
+})
+tagInput.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault()
+    addTag()
+  }
+})
+
+for (const input of [title, categoryInput, date, markdown]) {
   input.addEventListener('input', markDirty)
 }
 function markRichChanged() {
@@ -518,12 +654,17 @@ function rememberRichRange() {
 document.addEventListener('selectionchange', rememberRichRange)
 rich.addEventListener('focusout', rememberRichRange)
 
+action('add-note', () => noteEditor.add())
+
 action('source', () => {
   post.body = readBody()
   figures.clear()
   sourceMode = !sourceMode
   markdown.hidden = !sourceMode
   rich.hidden = sourceMode
+  element('compose').classList.toggle('notes-source', sourceMode)
+  element('add-note').disabled = sourceMode
+  if (!sourceMode) noteEditor.layout()
   sourceButton.textContent = sourceMode ? '返回正文' : 'Markdown 源码'
   if (sourceMode) {
     markdown.value = post.body
@@ -799,11 +940,19 @@ action('save', async () => {
     date.focus()
     throw new Error('请填写发布日期')
   }
+  if (!termName(categoryInput.value)) {
+    categoryInput.focus()
+    throw new Error('请填写文章分类')
+  }
+  addTag()
   const current = post
-  const { path } = await api('save', { post: readForm() })
+  noteEditor?.prepare()
+  const snapshot = readForm()
+  const { path } = await api('save', { post: snapshot })
   if (post !== current) return
   post.path = path
-  section.disabled = true
+  post.section = snapshot.section
+  void refreshDrafts().catch(() => {})
   markDirty()
   void saveDraft()
   element('push-update').disabled = false

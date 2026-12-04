@@ -12,14 +12,15 @@ export default withMermaid(defineConfig({
   base,
   cleanUrls: true,
   lastUpdated: true,
-  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }]],
+  head: [['link', { rel: 'icon', type: 'image/png', sizes: '64x64', href: `${base}favicon.png` }]],
   sitemap: { hostname: siteUrl },
   themeConfig: {
-    logo: '/logo.svg',
+    siteTitle: false,
     nav: [
       { text: '首页', link: '/' },
-      { text: sections.tech.label, link: sections.tech.link, activeMatch: '^/tech/' },
-      { text: sections.essay.label, link: sections.essay.link, activeMatch: '^/essay/' },
+      { text: '文章', link: '/articles', activeMatch: '^/(?:articles|tech|essay|categories|tags)(?:/|$)' },
+      { text: '项目', link: '/projects' },
+      { text: '友邻', link: '/friends' },
       { text: '关于', link: '/about' }
     ],
     sidebar: {
@@ -65,6 +66,13 @@ export default withMermaid(defineConfig({
     image: { lazyLoading: true },
     container: { tipLabel: '提示', infoLabel: '说明', warningLabel: '注意', dangerLabel: '警告', detailsLabel: '详情' },
     config(md) {
+      const renderMathBlock = md.renderer.rules.math_block
+      md.renderer.rules.math_block = (tokens, index, options, env, self) => {
+        const tex = md.utils.escapeHtml(tokens[index].content.replace(/\s+/g, ''))
+        const html = renderMathBlock(tokens, index, options, env, self)
+        return '<div data-note-math="' + tex + '">' + html + '</div>\n'
+      }
+
       md.core.ruler.push('blog-image-layouts', state => {
         const layouts = state.env.frontmatter?.imageLayouts
         if (!layouts) return
@@ -85,6 +93,9 @@ export default withMermaid(defineConfig({
           const styles = []
           if (typeof layout.width === 'number' && layout.width >= 5 && layout.width <= 100) {
             styles.push('--figure-width:' + layout.width + '%')
+            if ((align === 'left' || align === 'right') && layout.width <= 50) {
+              open.attrSet('data-wrap', '')
+            }
           }
           if (typeof layout.ratio === 'number' && Number.isFinite(layout.ratio) && layout.ratio > 0) {
             styles.push('--figure-ratio:' + layout.ratio)

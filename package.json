@@ -13,6 +13,7 @@
     "node": ">=22"
   },
   "devDependencies": {
+    "gray-matter": "4.0.3",
     "markdown-it-mathjax3": "4.3.2",
     "mermaid": "11.12.2",
     "vditor": "4.0.1",

@@ -4,6 +4,8 @@ import { createRequire } from 'node:module'
 import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPublisher } from './publish.mjs'
+import { readArticleTerms } from '../docs/.vitepress/article-files.mjs'
+import { taxonomyIndex } from '../docs/.vitepress/taxonomy.mjs'
 
 const editorDir = fileURLToPath(new URL('./', import.meta.url))
 const repo = join(editorDir, '..')
@@ -34,7 +36,10 @@ const fileTypes = {
 const staticFiles = {
   '/__editor/': ['index.html', 'text/html'],
   '/__editor/app.js': ['app.js', 'text/javascript'],
+  '/__editor/taxonomy.mjs': ['../docs/.vitepress/taxonomy.mjs', 'text/javascript'],
   '/__editor/figures.js': ['figures.js', 'text/javascript'],
+  '/__editor/notes.js': ['../docs/.vitepress/theme/notes.js', 'text/javascript'],
+  '/__editor/notes.css': ['../docs/.vitepress/theme/notes.css', 'text/css'],
   '/__editor/figure.css': ['../docs/.vitepress/theme/figure.css', 'text/css'],
   '/__editor/style.css': ['style.css', 'text/css']
 }
@@ -46,6 +51,12 @@ function check(condition, message) {
 function draftFolder(id) {
   check(/^[a-f\d-]{36}$/.test(id), '草稿编号无效')
   return join(drafts, id)
+}
+
+function checkLocalRequest(request) {
+  const host = request.headers.host
+  check(/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) &&
+    (!request.headers.origin || request.headers.origin === 'http://' + host), '请在本地编辑器操作')
 }
 
 function draftAssetFolder(id) {
@@ -155,6 +166,18 @@ async function readDraft(path) {
   return draft
 }
 
+const draftOperations = new Map()
+
+async function updateDraft(folder, operation) {
+  const pending = (draftOperations.get(folder) ?? Promise.resolve()).catch(() => {}).then(operation)
+  draftOperations.set(folder, pending)
+  try {
+    return await pending
+  } finally {
+    if (draftOperations.get(folder) === pending) draftOperations.delete(folder)
+  }
+}
+
 async function writeDraft(folder, post) {
   await mkdir(folder, { recursive: true })
   const temporary = join(folder, randomUUID() + '.tmp')
@@ -167,13 +190,8 @@ async function writeDraft(folder, post) {
 }
 
 async function listPosts() {
-  const posts = []
-  for (const section of sections) {
-    const names = await readdir(join(docs, section))
-    for (const name of names) {
-      if (name.endsWith('.md') && name !== 'index.md') posts.push(section + '/' + name)
-    }
-  }
+  const articles = await readArticleTerms(docs)
+  const posts = articles.filter(article => article.path.split('/').length === 2).map(article => article.path)
   await mkdir(drafts, { recursive: true })
   const entries = await readdir(drafts, { withFileTypes: true })
   const saved = []
@@ -187,7 +205,7 @@ async function listPosts() {
       if (error.code !== 'ENOENT') throw error
     }
   }
-  return { posts, drafts: saved }
+  return { posts, drafts: saved, taxonomy: taxonomyIndex(articles) }
 }
 
 function editorMiddleware(preview, getMarkdown) {
@@ -276,30 +294,38 @@ function editorMiddleware(preview, getMarkdown) {
           const url = await storeAsset(preview, data.id, data.name, kind, Buffer.from(data.content, 'base64'))
           return send(response, { url })
         }
+        if (action === 'delete-draft') {
+          checkLocalRequest(request)
+          const folder = draftFolder(data.id)
+          await updateDraft(folder, () => rm(folder, { recursive: true, force: true }))
+          return send(response, {})
+        }
         if (action === 'push-review' || action === 'push-update') {
-          const host = request.headers.host
-          check(/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) &&
-            (!request.headers.origin || request.headers.origin === 'http://' + host), '请在本地编辑器操作')
+          checkLocalRequest(request)
           postPath(data.path)
           const result = action === 'push-review'
             ? await publisher.review(data.path)
             : await publisher.push(data.path, data.token)
           return send(response, result)
         }
+        const folder = draftFolder(data.post.id)
+        check(sections.includes(data.post.section), '请选择文章栏目')
+        if (action === 'draft') {
+          const savedAt = await updateDraft(folder, async () => {
+            const post = await extractEmbeddedImages(preview, data.post)
+            if (data.restore) await restoreAssets(post, join(preview, 'public'))
+            post.savedAt = Number.isFinite(post.savedAt) ? post.savedAt : Date.now()
+            await writeDraft(folder, post)
+            return post.savedAt
+          })
+          return send(response, { savedAt })
+        }
         const post = await extractEmbeddedImages(preview, data.post)
-        const folder = draftFolder(post.id)
-        check(sections.includes(post.section), '请选择文章栏目')
         if (action === 'preview') {
           await restoreAssets(post, join(preview, 'public'))
           const path = post.section + '/__editor-preview.md'
           await write(join(preview, path), serialize(post))
           return send(response, { route: '/' + path.slice(0, -3) })
-        }
-        if (action === 'draft') {
-          if (data.restore) await restoreAssets(post, join(preview, 'public'))
-          post.savedAt = Number.isFinite(post.savedAt) ? post.savedAt : Date.now()
-          await writeDraft(folder, post)
-          return send(response, { savedAt: post.savedAt })
         }
         if (action === 'save') {
           check(post.title.trim(), '请先填写标题')
