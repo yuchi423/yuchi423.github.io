@@ -2,9 +2,11 @@
 import { computed } from 'vue'
 import { useData, withBase } from 'vitepress'
 import DefaultTheme from 'vitepress/theme'
-import { articleSection, sections } from '../sections'
+import { articleSection } from '../sections'
+import { archivePath, termKey } from '../taxonomy.mjs'
 import { data as posts } from './posts.data'
-import PostList from './PostList.vue'
+import PostFeed from './PostFeed.vue'
+import TaxonomyIndex from './TaxonomyIndex.vue'
 import ArticleNotes from './ArticleNotes.vue'
 
 const { Layout } = DefaultTheme
@@ -23,7 +25,10 @@ const coverRatio = computed(() => {
 })
 const section = computed(() => articleSection(page.value.relativePath))
 const currentUrl = computed(() => '/' + page.value.relativePath.replace(/\.md$/, ''))
-const sectionPosts = computed(() => posts.filter(post => post.section === section.value))
+const currentPost = computed(() => posts.find(post => post.url === currentUrl.value))
+const sectionPosts = computed(() => posts.filter(post => currentPost.value &&
+  !post.url.endsWith('/__editor-preview') &&
+  termKey(post.category) === termKey(currentPost.value.category)))
 const currentIndex = computed(() => sectionPosts.value.findIndex(post => post.url === currentUrl.value))
 const neighbors = computed(() => [
   { label: '上一篇', post: sectionPosts.value[currentIndex.value + 1], direction: 'previous' },
@@ -33,10 +38,19 @@ const neighbors = computed(() => [
 
 <template>
   <Layout>
+    <template #home-hero-before>
+      <section class="home-intro" aria-labelledby="intro-title">
+        <img class="home-avatar" :src="withBase('/avatar.jpg')" alt="Yuchi 的头像"
+          width="144" height="144" fetchpriority="high">
+        <h1 id="intro-title">HI, YUCHI</h1>
+        <p>在众神死亡的草原上</p>
+      </section>
+    </template>
     <template #home-features-after>
       <section class="home-posts" aria-labelledby="recent-title">
-        <h2 id="recent-title">最新文章</h2>
-        <PostList :limit="6" />
+        <h2 id="recent-title">文章</h2>
+        <TaxonomyIndex />
+        <PostFeed :limit="6" />
       </section>
     </template>
     <template #sidebar-nav-after>
@@ -49,9 +63,10 @@ const neighbors = computed(() => [
       </ul>
     </template>
     <template #doc-before>
-      <nav v-if="section" class="post-breadcrumb" aria-label="当前位置">
+      <nav v-if="currentPost" class="post-breadcrumb" aria-label="当前位置">
         <a :href="withBase('/')">首页</a><span aria-hidden="true">/</span>
-        <a :href="withBase(sections[section].link)">{{ sections[section].label }}</a>
+        <a v-if="!currentUrl.endsWith('/__editor-preview')" :href="withBase(archivePath('categories', currentPost.category))">{{ currentPost.category }}</a>
+        <span v-else>{{ currentPost.category }}</span>
       </nav>
       <figure v-if="section && cover" class="article-cover">
         <img :src="withBase(cover)" :style="{ '--cover-position': coverPosition + '%', '--cover-ratio': coverRatio }" alt="">

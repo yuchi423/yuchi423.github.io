@@ -1,10 +1,14 @@
 import { setupFigures } from './figures.js'
+import { articleTerms, defaultCategories, tagName, tagNames, termKey, termName } from './taxonomy.mjs'
 import { mountNotes } from './notes.js'
 
 const element = id => document.getElementById(id)
 const frame = element('preview')
 const title = element('title')
-const section = element('section')
+const categoryInput = element('category')
+const tagInput = element('tag-input')
+const tagList = element('tags')
+let tags = []
 const date = element('date')
 const rich = element('rich-editor')
 const markdown = element('markdown')
@@ -130,7 +134,14 @@ function readBody() {
 }
 
 function readForm() {
-  return { ...post, title: title.value, section: section.value, date: date.value, body: readBody() }
+  const category = termName(categoryInput.value) || defaultCategories[post.section]
+  const section = post.path ? post.section : category === defaultCategories.tech ? 'tech' : 'essay'
+  const fields = { ...post.fields }
+  if (category === defaultCategories[section]) delete fields.category
+  else fields.category = category
+  if (tags.length) fields.tags = tags
+  else delete fields.tags
+  return { ...post, fields, title: title.value, section, date: date.value, body: readBody() }
 }
 
 function markDirty() {
@@ -192,7 +203,9 @@ function renderDrafts() {
 }
 
 async function refreshDrafts() {
-  const { posts, drafts } = await api('list')
+  const { posts, drafts, taxonomy } = await api('list')
+  showTermSuggestions('category-suggestions', [...Object.values(defaultCategories), ...taxonomy.categories.map(term => term.name)])
+  showTermSuggestions('tag-suggestions', taxonomy.tags.map(term => term.name))
   for (const draft of drafts) {
     if (!discardedDrafts.has(draft.id) && draft.savedAt >= (diskDrafts.get(draft.id)?.savedAt ?? 0)) diskDrafts.set(draft.id, draft)
   }
@@ -206,7 +219,7 @@ function backupDraft(force = false) {
   const snapshot = structuredClone(readForm())
   if (!force && !restoringDraft && !diskDrafts.has(post.id) && !browserDrafts.has(post.id) &&
       !snapshot.title.trim() && !snapshot.body.trim() && !snapshot.cover &&
-      !snapshot.fields.stickyNotes?.length) return
+      !snapshot.fields.stickyNotes?.length && !snapshot.fields.tags?.length && !snapshot.fields.category) return
   snapshot.savedAt = Math.max(Date.now(), (checkpoint?.post.savedAt ?? 0) + 1, (post.savedAt ?? 0) + 1)
   checkpoint = { post: snapshot, revision, restore: restoringDraft, backedUp: false }
   try {
@@ -431,8 +444,11 @@ function loadPost(next) {
   post = next
   noteEditor?.setNotes(next.fields.stickyNotes)
   title.value = next.title
-  section.value = next.section
-  section.disabled = Boolean(next.path)
+  const terms = articleTerms(next.fields, next.section)
+  categoryInput.value = terms.category
+  tags = terms.tags
+  tagInput.value = ''
+  renderTags()
   element('push-update').disabled = !next.path
   date.value = next.date
   markdown.value = next.body
@@ -494,7 +510,57 @@ action('toggle-preview', () => {
   else return showPreview()
 })
 
-for (const input of [title, section, date, markdown]) {
+function showTermSuggestions(id, names) {
+  const options = new Map()
+  for (const name of names) {
+    const option = document.createElement('option')
+    option.value = name
+    options.set(termKey(name), option)
+  }
+  element(id).replaceChildren(...options.values())
+}
+
+function renderTags() {
+  tagList.replaceChildren(...tags.map(name => {
+    const item = document.createElement('li')
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.textContent = '×'
+    remove.setAttribute('aria-label', '移除标签 ' + name)
+    remove.addEventListener('click', () => {
+      tags = tags.filter(tag => tag !== name)
+      renderTags()
+      tagInput.focus()
+      markDirty()
+    })
+    item.append('#' + name, remove)
+    return item
+  }))
+}
+
+function addTag() {
+  const name = tagName(tagInput.value)
+  if (!name) return
+  tagInput.value = ''
+  const next = tagNames([...tags, name])
+  if (next.length === tags.length) return
+  tags = next
+  renderTags()
+  markDirty()
+}
+
+element('add-tag').addEventListener('click', () => {
+  addTag()
+  tagInput.focus()
+})
+tagInput.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault()
+    addTag()
+  }
+})
+
+for (const input of [title, categoryInput, date, markdown]) {
   input.addEventListener('input', markDirty)
 }
 function markRichChanged() {
@@ -874,12 +940,19 @@ action('save', async () => {
     date.focus()
     throw new Error('请填写发布日期')
   }
+  if (!termName(categoryInput.value)) {
+    categoryInput.focus()
+    throw new Error('请填写文章分类')
+  }
+  addTag()
   const current = post
   noteEditor?.prepare()
-  const { path } = await api('save', { post: readForm() })
+  const snapshot = readForm()
+  const { path } = await api('save', { post: snapshot })
   if (post !== current) return
   post.path = path
-  section.disabled = true
+  post.section = snapshot.section
+  void refreshDrafts().catch(() => {})
   markDirty()
   void saveDraft()
   element('push-update').disabled = false

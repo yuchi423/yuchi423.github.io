@@ -52,11 +52,40 @@ button, select, input, textarea {
   color: inherit;
 }
 
-button, select, input[type="date"], dialog input {
+button, select, input[type="date"], dialog input, .term-input {
   padding: 5px 9px;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--surface);
+}
+
+.term-input { width: 8em; }
+
+.tag-tools { flex-basis: 100%; }
+
+.editor-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.editor-tags li {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding-left: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.editor-tags button {
+  padding: 1px 7px;
+  border-color: transparent;
 }
 
 button { cursor: pointer; }

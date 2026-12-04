@@ -12,14 +12,15 @@ export default withMermaid(defineConfig({
   base,
   cleanUrls: true,
   lastUpdated: true,
-  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }]],
+  head: [['link', { rel: 'icon', type: 'image/png', sizes: '64x64', href: `${base}favicon.png` }]],
   sitemap: { hostname: siteUrl },
   themeConfig: {
-    logo: '/logo.svg',
+    siteTitle: false,
     nav: [
       { text: '首页', link: '/' },
-      { text: sections.tech.label, link: sections.tech.link, activeMatch: '^/tech/' },
-      { text: sections.essay.label, link: sections.essay.link, activeMatch: '^/essay/' },
+      { text: '文章', link: '/articles', activeMatch: '^/(?:articles|tech|essay|categories|tags)(?:/|$)' },
+      { text: '项目', link: '/projects' },
+      { text: '友邻', link: '/friends' },
       { text: '关于', link: '/about' }
     ],
     sidebar: {
@@ -92,6 +93,9 @@ export default withMermaid(defineConfig({
           const styles = []
           if (typeof layout.width === 'number' && layout.width >= 5 && layout.width <= 100) {
             styles.push('--figure-width:' + layout.width + '%')
+            if ((align === 'left' || align === 'right') && layout.width <= 50) {
+              open.attrSet('data-wrap', '')
+            }
           }
           if (typeof layout.ratio === 'number' && Number.isFinite(layout.ratio) && layout.ratio > 0) {
             styles.push('--figure-ratio:' + layout.ratio)

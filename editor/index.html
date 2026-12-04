@@ -17,7 +17,8 @@
     <div class="tools">
       <button id="new" type="button">新建</button>
       <button id="open" type="button">打开</button>
-      <label>栏目 <select id="section"><option value="essay">随笔</option><option value="tech">技术</option></select></label>
+      <label>分类 <input id="category" class="term-input" list="category-suggestions" autocomplete="off" required></label>
+      <datalist id="category-suggestions"></datalist>
       <label>日期 <input id="date" type="date"></label>
     </div>
     <div class="tools">
@@ -35,6 +36,12 @@
       <button id="save-draft" type="button">保存草稿</button>
       <button id="save" type="button" class="primary">保存到博客</button>
       <button id="push-update" type="button" disabled>推送更新</button>
+    </div>
+    <div class="tools tag-tools">
+      <label>标签 <input id="tag-input" class="term-input" list="tag-suggestions" placeholder="输入标签" autocomplete="off"></label>
+      <datalist id="tag-suggestions"></datalist>
+      <button id="add-tag" type="button">添加</button>
+      <ul id="tags" class="editor-tags" aria-label="已添加的标签"></ul>
     </div>
     <p id="draft-status" class="status draft-status" role="status"></p>
     <p id="status" role="status" class="status">正在加载编辑器…</p>

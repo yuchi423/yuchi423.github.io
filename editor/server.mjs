@@ -4,6 +4,8 @@ import { createRequire } from 'node:module'
 import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPublisher } from './publish.mjs'
+import { readArticleTerms } from '../docs/.vitepress/article-files.mjs'
+import { taxonomyIndex } from '../docs/.vitepress/taxonomy.mjs'
 
 const editorDir = fileURLToPath(new URL('./', import.meta.url))
 const repo = join(editorDir, '..')
@@ -34,6 +36,7 @@ const fileTypes = {
 const staticFiles = {
   '/__editor/': ['index.html', 'text/html'],
   '/__editor/app.js': ['app.js', 'text/javascript'],
+  '/__editor/taxonomy.mjs': ['../docs/.vitepress/taxonomy.mjs', 'text/javascript'],
   '/__editor/figures.js': ['figures.js', 'text/javascript'],
   '/__editor/notes.js': ['../docs/.vitepress/theme/notes.js', 'text/javascript'],
   '/__editor/notes.css': ['../docs/.vitepress/theme/notes.css', 'text/css'],
@@ -187,13 +190,8 @@ async function writeDraft(folder, post) {
 }
 
 async function listPosts() {
-  const posts = []
-  for (const section of sections) {
-    const names = await readdir(join(docs, section))
-    for (const name of names) {
-      if (name.endsWith('.md') && name !== 'index.md') posts.push(section + '/' + name)
-    }
-  }
+  const articles = await readArticleTerms(docs)
+  const posts = articles.filter(article => article.path.split('/').length === 2).map(article => article.path)
   await mkdir(drafts, { recursive: true })
   const entries = await readdir(drafts, { withFileTypes: true })
   const saved = []
@@ -207,7 +205,7 @@ async function listPosts() {
       if (error.code !== 'ENOENT') throw error
     }
   }
-  return { posts, drafts: saved }
+  return { posts, drafts: saved, taxonomy: taxonomyIndex(articles) }
 }
 
 function editorMiddleware(preview, getMarkdown) {
