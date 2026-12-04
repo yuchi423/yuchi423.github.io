@@ -1,5 +1,5 @@
 import { rmSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { createServer } from 'vitepress'
@@ -14,8 +14,9 @@ process.once('SIGINT', () => process.exit(130))
 process.once('SIGTERM', () => process.exit(143))
 await cp(join(repo, 'docs'), root, {
   recursive: true,
-  filter: source => !/[\\/]\.vitepress[\\/](dist|cache)([\\/]|$)/.test(source)
+  filter: source => !/[\\/]\.vitepress[\\/](dist|cache|theme)([\\/]|$)/.test(source)
 })
+await symlink(join(repo, 'docs', '.vitepress', 'theme'), join(root, '.vitepress', 'theme'), 'dir')
 await cp(join(root, '.vitepress', 'config.mts'), join(root, '.vitepress', 'blog-config.mts'))
 await writeFile(join(root, '.vitepress', 'config.mts'), [
   "import blog from './blog-config.mts'",

@@ -35,6 +35,8 @@ const staticFiles = {
   '/__editor/': ['index.html', 'text/html'],
   '/__editor/app.js': ['app.js', 'text/javascript'],
   '/__editor/figures.js': ['figures.js', 'text/javascript'],
+  '/__editor/notes.js': ['../docs/.vitepress/theme/notes.js', 'text/javascript'],
+  '/__editor/notes.css': ['../docs/.vitepress/theme/notes.css', 'text/css'],
   '/__editor/figure.css': ['../docs/.vitepress/theme/figure.css', 'text/css'],
   '/__editor/style.css': ['style.css', 'text/css']
 }

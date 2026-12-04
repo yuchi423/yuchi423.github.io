@@ -1,4 +1,5 @@
 import { setupFigures } from './figures.js'
+import { mountNotes } from './notes.js'
 
 const element = id => document.getElementById(id)
 const frame = element('preview')
@@ -13,6 +14,7 @@ const previewButton = element('toggle-preview')
 const sourceButton = element('source')
 
 let post
+let noteEditor
 let dirty = false
 let revision = 0
 let draftTimers = []
@@ -38,6 +40,7 @@ function setDraftPanel(open) {
   draftToggle.setAttribute('aria-label', label)
   draftToggle.title = label
   element('draft-panel').hidden = !open
+  noteEditor?.layout()
 }
 
 setDraftPanel(wideScreen.matches)
@@ -77,6 +80,15 @@ const editor = new window.Vditor(rich, {
   placeholder: '请输入正文',
   input: markRichChanged,
   after() {
+    noteEditor = mountNotes({
+      stage: element('compose'),
+      body: () => rich,
+      onChange(notes) {
+        if (notes.length) post.fields.stickyNotes = notes
+        else delete post.fields.stickyNotes
+        markDirty()
+      }
+    })
     loadPost(blankPost())
     initializeDrafts()
   }
@@ -193,7 +205,8 @@ function backupDraft(force = false) {
   if (checkpoint?.revision === revision && checkpoint.post.id === post.id) return checkpoint
   const snapshot = structuredClone(readForm())
   if (!force && !restoringDraft && !diskDrafts.has(post.id) && !browserDrafts.has(post.id) &&
-      !snapshot.title.trim() && !snapshot.body.trim() && !snapshot.cover) return
+      !snapshot.title.trim() && !snapshot.body.trim() && !snapshot.cover &&
+      !snapshot.fields.stickyNotes?.length) return
   snapshot.savedAt = Math.max(Date.now(), (checkpoint?.post.savedAt ?? 0) + 1, (post.savedAt ?? 0) + 1)
   checkpoint = { post: snapshot, revision, restore: restoringDraft, backedUp: false }
   try {
@@ -373,6 +386,8 @@ function showComposer() {
   element('writing-view').hidden = false
   previewButton.textContent = '博客预览'
   sourceButton.disabled = false
+  element('add-note').disabled = sourceMode
+  noteEditor?.layout()
 }
 
 async function showPreview() {
@@ -380,6 +395,7 @@ async function showPreview() {
   const current = post
   previewButton.disabled = true
   try {
+    noteEditor?.prepare()
     const { route } = await api('preview', { post: readForm() })
     if (post !== current) return
     previewMode = true
@@ -388,6 +404,7 @@ async function showPreview() {
     frame.src = route
     previewButton.textContent = '返回写作'
     sourceButton.disabled = true
+    element('add-note').disabled = true
   } finally {
     previewButton.disabled = false
   }
@@ -412,6 +429,7 @@ function loadPost(next) {
   delete next.recover
   figures.clear()
   post = next
+  noteEditor?.setNotes(next.fields.stickyNotes)
   title.value = next.title
   section.value = next.section
   section.disabled = Boolean(next.path)
@@ -570,12 +588,17 @@ function rememberRichRange() {
 document.addEventListener('selectionchange', rememberRichRange)
 rich.addEventListener('focusout', rememberRichRange)
 
+action('add-note', () => noteEditor.add())
+
 action('source', () => {
   post.body = readBody()
   figures.clear()
   sourceMode = !sourceMode
   markdown.hidden = !sourceMode
   rich.hidden = sourceMode
+  element('compose').classList.toggle('notes-source', sourceMode)
+  element('add-note').disabled = sourceMode
+  if (!sourceMode) noteEditor.layout()
   sourceButton.textContent = sourceMode ? '返回正文' : 'Markdown 源码'
   if (sourceMode) {
     markdown.value = post.body
@@ -852,6 +875,7 @@ action('save', async () => {
     throw new Error('请填写发布日期')
   }
   const current = post
+  noteEditor?.prepare()
   const { path } = await api('save', { post: readForm() })
   if (post !== current) return
   post.path = path

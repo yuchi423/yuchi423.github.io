@@ -65,6 +65,13 @@ export default withMermaid(defineConfig({
     image: { lazyLoading: true },
     container: { tipLabel: '提示', infoLabel: '说明', warningLabel: '注意', dangerLabel: '警告', detailsLabel: '详情' },
     config(md) {
+      const renderMathBlock = md.renderer.rules.math_block
+      md.renderer.rules.math_block = (tokens, index, options, env, self) => {
+        const tex = md.utils.escapeHtml(tokens[index].content.replace(/\s+/g, ''))
+        const html = renderMathBlock(tokens, index, options, env, self)
+        return '<div data-note-math="' + tex + '">' + html + '</div>\n'
+      }
+
       md.core.ruler.push('blog-image-layouts', state => {
         const layouts = state.env.frontmatter?.imageLayouts
         if (!layouts) return

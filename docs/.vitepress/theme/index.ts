@@ -5,6 +5,7 @@ import ArticleMeta from './ArticleMeta.vue'
 import PostList from './PostList.vue'
 import './style.css'
 import './figure.css'
+import './notes.css'
 
 export default {
   extends: DefaultTheme,

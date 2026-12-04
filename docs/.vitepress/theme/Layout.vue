@@ -5,6 +5,7 @@ import DefaultTheme from 'vitepress/theme'
 import { articleSection, sections } from '../sections'
 import { data as posts } from './posts.data'
 import PostList from './PostList.vue'
+import ArticleNotes from './ArticleNotes.vue'
 
 const { Layout } = DefaultTheme
 const { page, frontmatter } = useData()
@@ -57,6 +58,8 @@ const neighbors = computed(() => [
       </figure>
     </template>
     <template #doc-after>
+      <ArticleNotes v-if="section && Array.isArray(frontmatter.stickyNotes) && frontmatter.stickyNotes.length"
+        :key="currentUrl" :notes="frontmatter.stickyNotes" />
       <nav v-if="currentIndex >= 0 && neighbors.length" class="post-pager" aria-label="相邻文章">
         <a v-for="item in neighbors" :key="item.direction" :class="item.direction" :href="withBase(item.post.url)">
           <span>{{ item.label }}</span>
